@@ -53,7 +53,7 @@ export function useOwnerPlanQuery() {
   return useOrganizationPlanQuery(scope)
 }
 
-export function useOwnerTrialEligibilityQuery() {
+export function useOwnerTrialEligibilityQuery(active = true) {
   const { organizationId, enabled } = useSelectedOrgBillingScope()
   const { user } = useAuth()
   const { billingApi } = useApi()
@@ -62,7 +62,7 @@ export function useOwnerTrialEligibilityQuery() {
   return useQuery({
     queryKey: queryKeys.organization.trialEligibility(organizationId, subject),
     queryFn: () => billingApi.getPlanTrialEligibility(organizationId),
-    enabled: Boolean(enabled && subject && billingApiUrl),
+    enabled: Boolean(active && enabled && subject && billingApiUrl),
     // An offer belongs to this owner and organization for this visit to Plans.
     placeholderData: undefined,
     staleTime: 0,

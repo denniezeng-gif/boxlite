@@ -3,6 +3,8 @@
 import { Fragment, type CSSProperties, type ReactNode } from 'react'
 import type { OrganizationPlan, Plan, PlanTrialEligibility } from '@/billing-api'
 import { AsciiButton } from '@/components/ascii'
+import { useBillingAnalytics, currentTier, tier, offeredTier } from './useBillingAnalytics'
+import { useVisiblePanel } from '../useVisiblePanel'
 import { planCardCta } from '@/components/billing/planChange'
 import { isLegacyStarter, PLAN_BENEFITS, PLAN_PRESENTATION, planTierIndex } from '@/components/billing/planBenefits'
 import { BOXLITE_CONTACT_URL, BOXLITE_SUBSCRIPTION_DOCS_URL } from '@/constants/ExternalLinks'
@@ -79,7 +81,8 @@ export function PlanComparison({
         ? plans.find((plan) => planTierIndex(plan.name) === 0 && plan.priceMonthlyCents === 0)?.id
         : undefined
   const currentPriceCents = plans.find((plan) => plan.id === currentId)?.priceMonthlyCents ?? null
-  const columns = [...plans.filter((plan) => !isLegacyStarter(plan)), null, ...plans.filter(isLegacyStarter)]
+  const offered = plans.filter((plan) => !isLegacyStarter(plan))
+  const columns = [...offered, null, ...plans.filter(isLegacyStarter)]
   const columnCount = columns.length + 1
   const customHeader = (
     <th key="custom" scope="col" className={`${CELL} bg-background`}>
@@ -117,6 +120,36 @@ export function PlanComparison({
     return <>{duration.toLowerCase()} · card verification required</>
   }
 
+  const { record } = useBillingAnalytics()
+  const current_plan = canManage ? currentTier(organizationPlan) : 'unknown'
+  const subscribed = organizationPlan && organizationPlan.status !== 'canceled'
+  const source = { surface: 'billing_plans', entry: 'plans', current_plan } as const
+  const offered_plans = [...new Set(offered.map((plan) => offeredTier(plan.name)))]
+  const panel = useVisiblePanel(
+    plans.length ? { event: 'console_billing_step', action: 'plans_viewed', ...source, offered_plans } : null,
+    'plans',
+  )
+
+  function select(plan: Plan, downgrade: boolean) {
+    const direction = !subscribed ? 'subscribe' : downgrade ? 'downgrade' : 'upgrade'
+    const duration = durations.get(plan.name)
+    const offer = duration
+      ? 'trial'
+      : subscribed || !plan.priceMonthlyCents || duration === null
+        ? 'standard'
+        : 'unknown'
+    record?.({
+      ...source,
+      event: 'console_control_click',
+      action: 'select_plan',
+      control: 'button',
+      target_plan: tier(plan.name),
+      direction,
+      offer,
+      card_state: 'unknown',
+    })
+    navigate(generatePath(RoutePath.BILLING_PLAN_CHANGE, { planId: plan.id }), { state: { entry: source.entry } })
+  }
   if (!plans.length) {
     return (
       <div className="border border-border p-6 text-body">
@@ -136,6 +169,7 @@ export function PlanComparison({
   return (
     <div>
       <div
+        ref={panel}
         role="region"
         aria-label="Plan comparison"
         tabIndex={0}
@@ -202,8 +236,8 @@ export function PlanComparison({
                             className="h-8 w-auto px-2"
                             variant={cta.disabled ? 'quiet' : 'secondary'}
                             disabled={!canManage || cta.disabled}
-                            data-console-action="select_plan"
-                            onClick={() => navigate(generatePath(RoutePath.BILLING_PLAN_CHANGE, { planId: plan.id }))}
+                            data-console-explicit
+                            onClick={() => select(plan, cta.kind === 'downgrade')}
                           >
                             {canManage ? cta.label : 'Owner managed'}
                           </AsciiButton>
