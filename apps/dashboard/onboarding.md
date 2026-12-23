@@ -71,6 +71,37 @@ Plans, card setup and promo codes stay in Billing. The plan confirmation states 
 and first charge whenever the owner is eligible, and always returns to Billing. A
 card-setup return resumes the confirmed upgrade from Billing.
 
+### Billing analytics
+
+Filter by `tracking_version=2`. A visible plan comparison emits `plans_viewed`. The two
+existing `console_control_click` actions, `select_plan` and `confirm_plan_change`, carry
+tier and offer context. Other billing actions below use `console_billing_step`.
+
+| Entry | Expected sequence |
+| --- | --- |
+| Plans | Select a plan, view the confirmation, confirm or cancel. A direct link begins at confirmation. |
+| Welcome | The trial or card CTA starts the attempt. Skip the separate confirmation click. |
+| Wallet | `add_card_clicked` starts card setup. A blocked popup and a later fallback click are separate handoffs. |
+
+Only `plan_change_viewed` with `state=ready` represents an actionable confirmation.
+A modal covering the panel or a hidden document defers exposure. Pending trial eligibility
+uses `offer=unknown`. A current Starter (legacy) reports `starter_legacy`. Retired plans
+are excluded from `offered_plans`.
+`plan_change_cancelled` exits this page. The existing subscription stays unchanged.
+An unresolved offer or a card state unavailable on the current surface is `unknown`.
+A negotiated current plan without a comparable catalog price follows the direction of the requested endpoint.
+
+Match `billing_request_result` and `checkout_handoff` by `attempt_id`. A manual retry starts a
+new attempt. Only the original owner, organization and matching grant can continue the
+analytics trail on return within the tab's 30-minute window. A valid return emits one
+`plan_resume_started` and one `plan_resume_result` across wallet polls. A second request
+uses `phase=resume`. The subscription can proceed independently of analytics consent.
+
+The client starts authenticated keepalive delivery before leaving the page. Delivery is
+best effort. Missing return events leave the outcome unknown. A checkout handoff, request
+acceptance or scheduled downgrade provides no evidence of a completed payment, card
+verification or active trial. Reconcile those outcomes against server records.
+
 ## Quickstart and prompt drafts
 
 Quickstart offers SDK/CLI examples, console templates, and a prompt for a local coding agent.
