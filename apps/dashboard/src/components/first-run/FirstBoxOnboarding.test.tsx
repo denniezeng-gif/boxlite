@@ -69,21 +69,65 @@ it('switches between SDK, console and agent prompt without reopening the old mod
   await click('Deploy from SDK / CLI')
   await click('Close guide')
   expect(state.navigate).toHaveBeenCalledWith('/dashboard/boxes')
-  const deployments = state.post.mock.calls.filter(([, body]) => body.event === 'console_onboarding_step')
+  const deployments = state.post.mock.calls.filter(([, body]) => body.action === 'quickstart_deploy_mode_selected')
   expect(deployments).toEqual(
-    ['console', 'prompt', 'sdk_cli'].map((selection) => [
+    ['console', 'prompt', 'console', 'sdk_cli'].map((selection, index) => [
       '/analytics/organizations/org-1/console-events',
       expect.objectContaining({
         event: 'console_onboarding_step',
         action: 'quickstart_deploy_mode_selected',
         selection,
+        previous_mode: ['sdk_cli', 'console', 'prompt', 'console'][index],
+        tracking_version: 2,
       }),
       expect.any(Object),
     ]),
   )
 })
 it('opens the console directly from an image catalog deep link', async () => {
-  await mount('/?method=console&template=python')
+  await mount('/dashboard/quickstart?method=console&template=python')
+  expect(views()).toEqual([['console', 'deep_link']])
   expect(host.textContent).toContain('Image picker')
   expect(host.querySelector('[data-testid="guide"]')!.parentElement!.hidden).toBe(true)
+})
+
+function views() {
+  return state.post.mock.calls
+    .map(([, body]) => body)
+    .filter((body) => body.action === 'quickstart_mode_viewed')
+    .map((body) => [body.mode, body.source])
+}
+
+it('counts visible panels once per transition, even on repeat selections', async () => {
+  await mount()
+  expect(views()).toEqual([['sdk_cli', 'default']])
+  await click('Deploy from SDK / CLI')
+  await click('Deploy from prompt')
+  await click('Deploy from prompt')
+  await click('Deploy from console')
+  await click('Deploy from SDK / CLI')
+  expect(views()).toEqual([
+    ['sdk_cli', 'default'],
+    ['prompt', 'switch'],
+    ['console', 'switch'],
+    ['sdk_cli', 'switch'],
+  ])
+  expect(state.post.mock.calls.filter(([, body]) => body.action === 'quickstart_deploy_mode_selected')).toHaveLength(5)
+})
+
+it('waits for Welcome and hidden ancestors to clear before counting the panel', async () => {
+  const dialog = document.createElement('div')
+  dialog.setAttribute('role', 'dialog')
+  dialog.dataset.state = 'open'
+  document.body.append(dialog)
+  await mount()
+  const covered = views()
+  host.hidden = true
+  dialog.remove()
+  await act(async () => {})
+  expect(covered).toEqual([])
+  expect(views()).toEqual([])
+  host.hidden = false
+  await act(async () => {})
+  expect(views()).toEqual([['sdk_cli', 'default']])
 })

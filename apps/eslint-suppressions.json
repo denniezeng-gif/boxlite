@@ -1274,11 +1274,6 @@
       "count": 7
     }
   },
-  "dashboard/src/components/first-run/ConsoleTemplatePicker.tsx": {
-    "no-restricted-globals": {
-      "count": 1
-    }
-  },
   "dashboard/src/components/first-run/FirstBoxOnboarding.test.tsx": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 7

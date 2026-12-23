@@ -2,7 +2,7 @@
 
 import { ConsoleTemplatePicker } from './ConsoleTemplatePicker'
 import { Code2, Container, Terminal } from '@/components/ui/icon'
-import { useState } from 'react'
+import { useQuickstartMethod } from '../useQuickstartAnalytics'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { RoutePath } from '@/enums/RoutePath'
 import { OnboardingGuideDialog } from '@/components/OnboardingGuideDialog'
@@ -11,9 +11,7 @@ import { quickstartRecipeFor } from '@/lib/quickstart/recipes'
 export function FirstBoxQuickstart() {
   const navigate = useNavigate()
   const [params] = useSearchParams()
-  const [method, setMethod] = useState<'sdk' | 'console' | 'prompt'>(
-    params.get('method') === 'console' ? 'console' : 'sdk',
-  )
+  const { method, panel, select } = useQuickstartMethod(params.get('method') === 'console')
   const methods = [
     {
       id: 'sdk' as const,
@@ -45,9 +43,8 @@ export function FirstBoxQuickstart() {
             key={id}
             type="button"
             aria-pressed={method === id}
-            data-console-action="quickstart_deploy_mode_selected"
-            data-console-selection={id === 'sdk' ? 'sdk_cli' : id}
-            onClick={() => setMethod(id)}
+            data-console-explicit
+            onClick={() => select(id)}
             className={`group flex items-center gap-3 rounded-surface px-4 py-3.5 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand ${method === id ? 'bg-accent' : 'bg-card hover:bg-accent'}`}
           >
             <Icon aria-hidden className="size-5 shrink-0 text-foreground/75" />
@@ -65,10 +62,14 @@ export function FirstBoxQuickstart() {
           </button>
         ))}
       </div>
-      <div hidden={method !== 'console'} className="mt-2">
+      <div ref={method === 'console' ? panel : undefined} hidden={method !== 'console'} className="mt-2">
         <ConsoleTemplatePicker />
       </div>
-      <div hidden={method !== 'sdk' && method !== 'prompt'} className="mt-2">
+      <div
+        ref={method !== 'console' ? panel : undefined}
+        hidden={method !== 'sdk' && method !== 'prompt'}
+        className="mt-2"
+      >
         <OnboardingGuideDialog
           inline
           open
@@ -80,7 +81,7 @@ export function FirstBoxQuickstart() {
           preview={{
             recipe: quickstartRecipeFor(method === 'prompt' ? 'application-deployments' : 'code-execution'),
             onRecipeChange: () => {},
-            onConsole: () => setMethod('console'),
+            onConsole: () => select('console'),
             inline: true,
             creditCents: 0,
           }}
