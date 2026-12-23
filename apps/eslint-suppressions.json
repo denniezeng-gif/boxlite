@@ -1314,11 +1314,6 @@
       "count": 6
     }
   },
-  "dashboard/src/components/tests/WelcomeDialog.test.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 15
-    }
-  },
   "dashboard/src/components/ui/field.tsx": {
     "eqeqeq": {
       "count": 1

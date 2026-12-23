@@ -1,5 +1,7 @@
 /* Copyright 2026 BoxLite AI · SPDX-License-Identifier: AGPL-3.0 */
 
+import type { ConsoleStep } from '../../../shared/console-steps'
+
 const key = 'boxlite.billing.pendingUpgrade'
 const checkoutWindowMs = 30 * 60 * 1000
 
@@ -8,6 +10,7 @@ export type PendingPlanUpgrade = {
   organizationId: string
   planId: string
   expiresAt: number
+  analytics?: { grant: string; step: Extract<ConsoleStep, { action: 'plan_resume_started' }> }
 }
 
 export function rememberPlanUpgrade(selection: Omit<PendingPlanUpgrade, 'expiresAt'>) {

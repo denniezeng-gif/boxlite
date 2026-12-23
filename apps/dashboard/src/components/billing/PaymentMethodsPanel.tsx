@@ -64,7 +64,13 @@ function paymentMethodDisplay(details: Record<string, unknown>): PaymentMethodDi
 
 function AddCardButton({ isLoading, onClick }: { isLoading: boolean; onClick: () => void }) {
   return (
-    <AsciiButton variant="primary" className="h-11 shrink-0 sm:h-9" onClick={onClick} disabled={isLoading}>
+    <AsciiButton
+      variant="primary"
+      className="h-11 shrink-0 sm:h-9"
+      data-console-explicit
+      onClick={onClick}
+      disabled={isLoading}
+    >
       {isLoading ? <Spinner /> : <Plus className="size-3.5" strokeWidth={2.4} />}
       Add payment method
     </AsciiButton>
