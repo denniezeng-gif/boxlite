@@ -143,7 +143,7 @@ function ClaimRow({
             <p role={typeof outcome === 'object' ? 'alert' : 'status'}>{messageFor(outcome, cardConnected)}</p>
           </div>
           {outcome === 'pending' && cardConnected === false && (
-            <AsciiButton onClick={connectCard} disabled={connectingCard}>
+            <AsciiButton data-console-explicit onClick={connectCard} disabled={connectingCard}>
               Add card
             </AsciiButton>
           )}

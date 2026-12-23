@@ -21,6 +21,8 @@ import { formatAmount } from '@/lib/utils'
 import { FIRST_RUN_USE_CASES, hasCompletedWelcome, type FirstRunUseCase } from '@/lib/first-run'
 import { PLAN_PRESENTATION, planTierIndex } from '@/components/billing/planBenefits'
 import { findTrialPlans } from '@/lib/trial-offer'
+import { useBillingAnalytics } from '../billing/useBillingAnalytics'
+import { useWelcomeAnalytics } from './useWelcomeAnalytics'
 
 /**
  * Owner prompt shown on Console entry. The first visit in a browser adds the welcome and an
@@ -31,13 +33,14 @@ export function WelcomeDialog() {
   const navigate = useNavigate()
   const { selectedOrganization, authenticatedUserOrganizationMember } = useSelectedOrganization()
   const config = useConfig()
-  const { connectCard } = useConnectCard()
+  const { connectCard } = useConnectCard('welcome')
+  const billing = useBillingAnalytics()
   const { saveUseCase, complete } = useWelcomeOnboarding()
   const [closed, setClosed] = useState(false)
   const [useCase, setUseCase] = useState<FirstRunUseCase | null>(null)
   const upgrade = useUpgradePlanMutation()
   const [redirecting, setRedirecting] = useState(false)
-  const useCaseSaved = useRef(false)
+  const savedUseCase = useRef<FirstRunUseCase | null>(null)
 
   const userId = user?.profile.sub
   const organizationId = selectedOrganization?.id
@@ -55,36 +58,69 @@ export function WelcomeDialog() {
   const firstVisit = isOwner && !!userId && !!organizationId && !hasCompletedWelcome(userId, organizationId)
   const open = !closed && (firstVisit || needsCard)
 
-  const close = () => {
+  const cta = !needsCard ? 'get_started' : trial ? 'start_trial' : 'add_card'
+  const offerStatus = () => {
+    if (!config.billingApiUrl) return 'not_applicable'
+    if (wallet.isLoading) return 'loading'
+    if (wallet.isError) return 'error'
+    if (!needsCard) return 'not_applicable'
+    if (trial) return 'eligible'
+    if (eligibility.isError || plans.isError) return 'error'
+    if (eligibility.isFetching || plans.isLoading) return 'loading'
+    return 'ineligible'
+  }
+  const analytics = useWelcomeAnalytics({
+    open,
+    firstVisit,
+    hasUseCase: !!useCase,
+    cta,
+    eligibility: offerStatus(),
+    trials,
+    trial,
+    chosenPlanId,
+  })
+
+  const dismiss = () => {
+    analytics.dismiss()
     // Closing lasts until the next page load; the card prompt returns while no card is bound.
     setClosed(true)
     if (!firstVisit) return
-    if (!useCase || useCaseSaved.current) {
+    if (!useCase || savedUseCase.current === useCase) {
       complete()
       return
     }
     // Clicking outside still keeps a picked use case. Completion waits for the save, so a failed
     // save brings the welcome back on the next load to try again.
-    if (!saveUseCase.isPending)
+    if (!saveUseCase.isPending) {
+      const report = analytics.saving(useCase, 'dismiss')
       saveUseCase.mutate(useCase, {
+        onError: () => report?.('failed'),
         onSuccess: () => {
-          useCaseSaved.current = true
+          savedUseCase.current = useCase
+          report?.('success')
           complete()
         },
       })
+    }
   }
-  /** Saves a chosen use case, then closes; a failed save keeps the dialog open with its error. */
-  const finish = async (next?: () => void) => {
-    if (firstVisit && useCase) {
+
+  const submit = async () => {
+    const attempt = analytics.submit()
+    if (firstVisit && useCase && savedUseCase.current !== useCase) {
+      const report = analytics.saving(useCase, 'cta', attempt)
       try {
         await saveUseCase.mutateAsync(useCase)
-        useCaseSaved.current = true
       } catch {
+        report?.('failed')
         return
       }
+      savedUseCase.current = useCase
+      report?.('success')
     }
-    close()
-    next?.()
+    if (trial) return startTrial(trial.plan.id, attempt)
+    setClosed(true)
+    if (firstVisit) complete()
+    if (needsCard) void connectCard(attempt)
   }
 
   /**
@@ -92,25 +128,30 @@ export function WelcomeDialog() {
    * finishes the subscription when Stripe returns there. The terms line above the button is the
    * disclosure Stripe's card-setup page does not show.
    */
-  const startTrial = async (planId: string) => {
+  const startTrial = async (planId: string, attempt?: string) => {
     if (!organizationId || !userId) return
-    if (firstVisit && useCase && !useCaseSaved.current) {
-      try {
-        await saveUseCase.mutateAsync(useCase)
-        useCaseSaved.current = true
-      } catch {
-        return
-      }
-    }
+    const report = billing.change(
+      'welcome',
+      {
+        current_plan: 'unknown',
+        target_plan: analytics.targetPlan ?? 'unknown',
+        direction: 'subscribe',
+        offer: 'trial',
+        card_state: 'unbound',
+      },
+      attempt,
+    )
     setRedirecting(true)
     // Billing resumes any earlier plan choice still stored; this trial supersedes it.
     clearPendingPlanUpgrade()
     try {
       const checkoutUrl = await upgrade.mutateAsync({ organizationId, planId })
+      report?.result(checkoutUrl ? 'redirect_required' : 'accepted')
       if (firstVisit) complete()
       if (checkoutUrl) {
-        if (!rememberPlanUpgrade({ userId, organizationId, planId }))
-          toast.info('After verifying your card, return to Plans to finish subscribing.')
+        const saved = rememberPlanUpgrade({ userId, organizationId, planId, analytics: report?.analytics })
+        report?.handoff('same_tab', saved)
+        if (!saved) toast.info('After verifying your card, return to Plans to finish subscribing.')
         window.location.href = checkoutUrl
         return
       }
@@ -119,18 +160,14 @@ export function WelcomeDialog() {
       setClosed(true)
       navigate(RoutePath.BILLING)
     } catch (error) {
+      report?.result('failed', 'checkout')
       setRedirecting(false)
       handleApiError(error, 'Could not start the trial')
     }
   }
-  const primary = !needsCard
-    ? { label: 'Get started', run: () => void finish() }
-    : trial
-      ? {
-          label: 'Start free trial',
-          run: () => void startTrial(trial.plan.id),
-        }
-      : { label: 'Add payment method', run: () => void finish(() => void connectCard()) }
+  const primaryLabel = { get_started: 'Get started', start_trial: 'Start free trial', add_card: 'Add payment method' }[
+    cta
+  ]
   const sameDuration = trials.every((option) => option.duration === trials[0]?.duration)
   const planNames = trials.map((option) => planLabel(option.plan.name))
   const trialName =
@@ -147,10 +184,14 @@ export function WelcomeDialog() {
       : 'Add a payment method to subscribe to a plan and top up your wallet.'
 
   const tiles = FIRST_RUN_USE_CASES.filter((option) => option.id !== 'exploring')
-  const pick = (id: FirstRunUseCase) => setUseCase(useCase === id ? null : id)
+  const pick = (id: FirstRunUseCase) => {
+    const next = useCase === id ? null : id
+    analytics.selectUseCase(next)
+    setUseCase(next)
+  }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && close()}>
+    <Dialog open={open} onOpenChange={(next) => !next && dismiss()}>
       <DialogContent
         className="gap-0 overflow-hidden p-0 outline-none focus:outline-none sm:max-w-[600px]"
         showCloseButton={false}
@@ -170,7 +211,7 @@ export function WelcomeDialog() {
               <legend className="float-left mb-3 w-full text-body font-medium text-foreground">
                 What are you building? <span className="font-normal text-muted-foreground">Optional</span>
               </legend>
-              <div role="radiogroup" aria-label="Use case" className="clear-left">
+              <div data-console-explicit role="radiogroup" aria-label="Use case" className="clear-left">
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {tiles.map((option) => {
                     const selected = useCase === option.id
@@ -214,13 +255,23 @@ export function WelcomeDialog() {
             </fieldset>
           )}
           {needsCard && (
-            <ol aria-label="Payment steps" className="flex flex-col gap-5 border-t border-border px-6 py-5">
+            <ol
+              ref={trial ? undefined : analytics.setBenefits}
+              aria-label="Payment steps"
+              className="flex flex-col gap-5 border-t border-border px-6 py-5"
+            >
               <Step number={1} title="Add a payment method" current last={false}>
                 Stripe places a temporary $0.50 hold to verify your card and releases it automatically.
               </Step>
               {trial ? (
                 <Step number={2} title={trials.length > 1 ? 'Pick a plan and start your trial' : 'Start your trial'}>
-                  <div role="radiogroup" aria-label="Trial plan" className="mt-2 flex flex-col gap-2">
+                  <div
+                    ref={analytics.setBenefits}
+                    data-console-explicit
+                    role="radiogroup"
+                    aria-label="Trial plan"
+                    className="mt-2 flex flex-col gap-2"
+                  >
                     {trials.map((option) => {
                       const selected = option.plan.id === trial.plan.id
                       return (
@@ -229,7 +280,10 @@ export function WelcomeDialog() {
                           type="button"
                           role="radio"
                           aria-checked={selected}
-                          onClick={() => setChosenPlanId(option.plan.id)}
+                          onClick={() => {
+                            analytics.selectPlan(option.plan.name)
+                            setChosenPlanId(option.plan.id)
+                          }}
                           className={`flex min-h-11 items-center gap-3 border px-3 py-2 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${selected ? 'border-brand bg-brand/[0.08]' : 'border-border hover:border-border-hover'}`}
                         >
                           <span
@@ -295,14 +349,16 @@ export function WelcomeDialog() {
             <span aria-hidden="true" />
           )}
           <AsciiButton
+            ref={analytics.setPrimary}
             type="button"
             variant="primary"
             className="inline-flex h-10 shrink-0 items-center justify-center gap-2 px-5"
             disabled={saveUseCase.isPending || redirecting}
-            onClick={primary.run}
+            data-console-explicit
+            onClick={() => void submit()}
           >
             {needsCard && <CreditCardIcon aria-hidden className="size-4" />}
-            {redirecting ? 'Redirecting to Stripe…' : saveUseCase.isPending ? 'Saving…' : primary.label}
+            {redirecting ? 'Redirecting to Stripe…' : saveUseCase.isPending ? 'Saving…' : primaryLabel}
           </AsciiButton>
         </DialogFooter>
       </DialogContent>

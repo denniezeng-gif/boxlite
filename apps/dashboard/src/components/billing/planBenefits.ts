@@ -5,7 +5,7 @@
 // null means unspecified, not unsupported. Inherited quantities are minimums unless explicitly documented.
 import type { Plan } from '@/billing-api'
 
-export function isLegacyStarter(plan: Plan): boolean {
+export function isLegacyStarter(plan: Pick<Plan, 'name'>): boolean {
   return plan.name.toLowerCase().replace(/\s/g, '') === 'starter(legacy)'
 }
 

@@ -19,8 +19,8 @@ use cases as optional single-choice tiles.
   primary button or when the dialog closes. The save keeps any note already stored.
 - **Terms:** a notice links the Terms of Service and Privacy Policy. It records no
   consent; registration owns that record.
-- **Analytics:** the unchecked PostHog opt-in saves the account's grant when checked and
-  withdraws it when unchecked, as Privacy Preferences does.
+- **Analytics:** Privacy Preferences controls usage. The dialog follows the effective
+  choice for the member and organization creator.
 
 Closing records completion under `boxlite:welcome:<user>:<organization>` in local
 storage, so the welcome does not return in that browser. With a use case picked, completion
@@ -44,9 +44,28 @@ before the card is taken. Billing finishes the subscription when Stripe returns 
 With a card already on file, the plan applies at once. Closing hides the prompt until the
 next page load; every refresh asks again until the wallet reports a card.
 
-Completion and closing only hide the dialog; they never change the entry page. The dialog
-sends no analytics events, because the shared onboarding contract accepts use-case events
-only from the retired Welcome page.
+### Welcome analytics
+
+With a scoped grant, the [dialog tracker](src/components/first-run/useWelcomeAnalytics.ts)
+records `console_onboarding_step` with `tracking_version=2`, `surface=welcome_dialog`
+and the current route template. Filter `visit_kind` for `first` or `reminder`.
+
+| Action | When it fires |
+| --- | --- |
+| `welcome_viewed` | Once per visible opening. A grant made while open records the current view with `exposure_source=consent_granted`. |
+| `welcome_offer_viewed` | Once per distinct button, eligibility and plan list per opening. The button and any associated offer must intersect the viewport in browsers with IntersectionObserver. |
+| `welcome_use_case_changed` | A selection, change or deselection. Just exploring is `exploring`, deselection is `none`. |
+| `welcome_plan_selected` | A plan click, including an explicit click on the default. Unrecognized catalog names, including Go, map to `unknown`. |
+| `welcome_cta_clicked` | Before saving or requesting a trial or card setup. Trial clicks include the target and whether the choice was explicit. |
+| `welcome_dismissed` | Escape or a click outside. A successful primary action closes without a dismissal event. |
+| `welcome_use_case_save_result` | The save resolves or fails. The trigger identifies a primary action or dismissal. |
+
+For trial exposure, require `cta=start_trial` and `eligibility=eligible`.
+A selected use case can finish saving after dismissal. A failed save stops the trial request.
+After a checkout failure, retrying or dismissing saves a changed selection once.
+An unchanged selection already saved for this opening needs no second write.
+Each manual trial or card attempt has a fresh UUID, shared with its related save result.
+An offer or click alone gives no evidence of a successful subscription.
 
 Plans, card setup and promo codes stay in Billing. The plan confirmation states the trial
 and first charge whenever the owner is eligible, and always returns to Billing. A
