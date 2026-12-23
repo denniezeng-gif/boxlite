@@ -6,7 +6,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Link } from 'react-router-dom'
 import { getByRole, queryByRole } from '@testing-library/dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { ProductAnalyticsProvider, ProductAnalyticsSettings } from '../ProductAnalyticsPreferences'
+import {
+  ProductAnalyticsProvider,
+  ProductAnalyticsSettings,
+  useConsoleStep,
+  useConsoleExposure,
+} from '../ProductAnalyticsPreferences'
 import { captureSignupEntry, clearSignupSource } from '@/lib/signup-attribution'
 import { recordConsoleTabSelection } from '@/hooks/useConsoleAnalytics'
 import { BOX_TEMPLATES } from '@/lib/quickstart/box-templates'
@@ -23,12 +28,17 @@ vi.mock('@/hooks/useSelectedOrganization', () => ({
   useSelectedOrganization: () => ({ selectedOrganization: { id: organizationId } }),
 }))
 vi.mock('react-oidc-context', () => ({
-  useAuth: () => ({ isAuthenticated: true, user: { profile: { sub: 'person' } } }),
+  useAuth: () => ({ isAuthenticated: true, user: { profile: { sub: account } } }),
 }))
 vi.mock('@/hooks/useConfig', () => ({
-  useConfig: () => ({ posthog: { host: 'https://example.invalid', apiKey: 'phc_test' } }),
+  useConfig: () => ({
+    billingApiUrl: 'https://billing.example.invalid',
+    posthog: posthogEnabled ? { host: 'https://example.invalid', apiKey: 'phc_test' } : undefined,
+    googleTagManagerId: posthogEnabled ? undefined : 'GTM-TEST',
+  }),
 }))
 
+let account: string
 let root: Root
 let host: HTMLDivElement
 let client: QueryClient
@@ -38,6 +48,8 @@ let recording: boolean
 let shareReports: boolean
 let signup: boolean
 let creatorOff: boolean
+let usageRevision: string
+let posthogEnabled: boolean
 const pause = () => new Promise<void>((r) => setTimeout(r, 5))
 const usageSwitch = () => getByRole(host, 'switch', { name: 'Usage analytics' })
 const recordingSwitch = () => getByRole(host, 'switch', { name: 'Session recordings' })
@@ -50,12 +62,13 @@ const saved = (setting: string, enabled: boolean) => [
   { setting, enabled, version: analyticsNoticeVersion },
 ]
 
-async function mount(path = '/dashboard/boxes?secret=raw-query') {
+async function mount(path = '/dashboard/boxes?secret=raw-query', probe = false) {
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={[path]}>
           <ProductAnalyticsProvider>
+            {probe && <Probe />}
             <ProductAnalyticsSettings />
             <button data-console-action="new_box">Private project name</button>
             <button data-console-action="quickstart_template_selected" data-console-selection="pgvector">
@@ -86,12 +99,15 @@ async function click(name: string, role = 'button') {
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   vi.resetAllMocks()
+  account = 'person'
   organizationId = 'organization'
   allowed = null
   recording = true
   shareReports = true
   signup = true
   creatorOff = false
+  posthogEnabled = true
+  usageRevision = 'original'
   http.get.mockImplementation(async () => ({
     data: {
       allowed,
@@ -102,6 +118,7 @@ beforeEach(() => {
       reportsEnabled: shareReports && allowed !== false && !creatorOff,
       recordingEnabled: recording && allowed !== false && !creatorOff,
       usage: allowed !== false && !creatorOff,
+      usageRevision: allowed !== false && !creatorOff ? usageRevision : null,
       enabledFrom: allowed && !creatorOff ? new Date(0).toISOString() : null,
     },
   }))
@@ -592,4 +609,140 @@ it('admits every public Quickstart interface and template ID', () => {
       expect(validOnboardingInteraction({ page: RoutePath.QUICKSTART, action, control, selection: id })).toBe(true)
     }
   }
+})
+
+const viewed = {
+  event: 'console_onboarding_step',
+  surface: 'welcome_dialog',
+  action: 'welcome_viewed',
+  visit_kind: 'first',
+  exposure_source: 'opened',
+} as const
+let finish: () => void
+function Probe() {
+  const record = useConsoleStep()
+  useConsoleExposure({ ...viewed })
+  return (
+    <button
+      data-console-explicit
+      onClick={() => {
+        const attempt_id = crypto.randomUUID()
+        record?.({
+          event: 'console_billing_step',
+          surface: 'wallet',
+          entry: 'wallet',
+          action: 'add_card_clicked',
+          attempt_id,
+        })
+        finish = () =>
+          record?.({
+            event: 'console_billing_step',
+            surface: 'wallet',
+            entry: 'wallet',
+            action: 'billing_request_result',
+            operation: 'add_card',
+            phase: 'initial',
+            result: 'redirect_required',
+            attempt_id,
+          })
+      }}
+    >
+      Add card
+    </button>
+  )
+}
+
+const billing = '/dashboard/billing?tab=wallet&token=secret'
+const steps = () => http.post.mock.calls.map(([, e]) => e).filter((e) => e.tracking_version === 2)
+it('separates the visible dialog from the underlying tab and sends each explicit click once', async () => {
+  await mount(billing, true)
+  await mount(billing, true)
+  expect(http.post.mock.calls[0][1]).toMatchObject({ event: '$pageview', billingTab: 'wallet' })
+  expect(steps()).toEqual([
+    { ...viewed, page: '/dashboard/billing', tracking_version: 2, occurredAt: expect.any(String) },
+  ])
+  await click('Add card')
+  finish()
+  await click('Add card')
+  finish()
+  expect(http.post.mock.calls.map(([, e]) => e.action)).toEqual([
+    undefined,
+    'welcome_viewed',
+    'add_card_clicked',
+    'billing_request_result',
+    'add_card_clicked',
+    'billing_request_result',
+  ])
+  const [, first, end, retry, secondEnd] = steps()
+  expect(first.attempt_id).toBe(end.attempt_id)
+  expect(first.attempt_id).not.toBe(retry.attempt_id)
+  expect(retry.attempt_id).toBe(secondEnd.attempt_id)
+  expect(JSON.stringify(steps())).not.toMatch(/secret|billingTab/)
+})
+
+it.each(['account', 'organization', 'withdrawal'])('drops delayed results after %s changes', async (change) => {
+  await mount(billing, true)
+  await click('Add card')
+  expect(steps()).toHaveLength(2)
+  if (change === 'withdrawal') await click('Usage analytics', 'switch')
+  else {
+    if (change === 'account') account = 'next'
+    else organizationId = 'next'
+    await mount(billing, true)
+  }
+  http.post.mockClear()
+  finish()
+  expect(http.post).not.toHaveBeenCalled()
+})
+
+it('keeps the initiating template after navigation and drops steps for the wrong page', async () => {
+  await mount(billing, true)
+  await click('Add card')
+  await click('Open private box', 'link')
+  finish()
+  expect(steps().at(-1)).toMatchObject({ action: 'billing_request_result', page: '/dashboard/billing' })
+  http.post.mockClear()
+  await click('Add card')
+  finish()
+  expect(http.post).not.toHaveBeenCalled()
+})
+
+it('waits for a scoped grant and never replays pre-grant clicks', async () => {
+  allowed = false
+  await mount(billing, true)
+  await click('Add card')
+  await click('Usage analytics', 'switch')
+  await act(pause)
+  finish()
+  expect(steps().map((e) => e.action)).toEqual(['welcome_viewed'])
+})
+
+it('suppresses explicit steps when only the personal grant is available', async () => {
+  http.get.mockResolvedValue({ data: { allowed: true, enabledFrom: null } })
+  await mount(billing, true)
+  await click('Add card')
+  finish()
+  expect(http.post).not.toHaveBeenCalled()
+})
+
+it.each(['creator', 'GTM only'])('does not send explicit analytics for %s', async (scope) => {
+  creatorOff = scope === 'creator'
+  posthogEnabled = scope !== 'GTM only'
+  await mount(billing, true)
+  await click('Add card')
+  finish()
+  expect(steps()).toEqual([])
+})
+
+it('rejects delayed results once the effective usage decision changes', async () => {
+  await mount(billing, true)
+  await click('Add card')
+  expect(steps()).toHaveLength(2)
+  usageRevision = 'changed'
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ['product-analytics'] })
+  })
+  await act(pause)
+  finish()
+  expect(steps().some((s) => s.action === 'billing_request_result')).toBe(false)
 })

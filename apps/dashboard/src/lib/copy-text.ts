@@ -17,11 +17,21 @@
  * site: a button that reports the wrong thing is the bug being fixed here,
  * so "did it copy" has to be answerable.
  */
-export async function copyToClipboard(text: string, clipboard = globalThis.navigator?.clipboard): Promise<boolean> {
+export async function copyToClipboard(text: string, clipboard?: Clipboard): Promise<boolean> {
+  return (await writeClipboard(text, clipboard)) === 'success'
+}
+
+export type ClipboardResult = 'success' | 'blocked' | 'failed'
+
+/** Only an explicit browser denial is classified as blocked. */
+export async function writeClipboard(text: string, clipboard?: Clipboard): Promise<ClipboardResult> {
   try {
-    await clipboard.writeText(text)
-    return true
-  } catch {
-    return false
+    const target = clipboard ?? globalThis.navigator?.clipboard
+    if (!target) return 'failed'
+    await target.writeText(text)
+    return 'success'
+  } catch (error) {
+    const name = error && typeof error === 'object' && 'name' in error ? error.name : undefined
+    return name === 'NotAllowedError' || name === 'SecurityError' ? 'blocked' : 'failed'
   }
 }

@@ -23,6 +23,19 @@ describe('copyToClipboard', () => {
     await expect(copyToClipboard('blk_live_secret', { writeText } as unknown as Clipboard)).resolves.toBe(false)
   })
 
+  it('reports failure when the browser blocks access to the clipboard itself', async () => {
+    vi.stubGlobal('navigator', {
+      get clipboard() {
+        throw new DOMException('Denied', 'SecurityError')
+      },
+    })
+    try {
+      await expect(copyToClipboard('text')).resolves.toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('reports failure when there is no clipboard at all', async () => {
     await expect(copyToClipboard('blk_live_secret', undefined)).resolves.toBe(false)
   })

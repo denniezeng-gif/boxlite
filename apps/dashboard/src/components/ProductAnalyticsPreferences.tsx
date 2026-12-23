@@ -1,5 +1,5 @@
 /* Copyright 2026 BoxLite AI. SPDX-License-Identifier: AGPL-3.0 */
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAuth } from 'react-oidc-context'
 import { useApi } from '@/hooks/useApi'
@@ -17,10 +17,12 @@ import {
   type AnalyticsPreference,
   type AnalyticsSetting,
 } from '../../../shared/console-analytics'
+import type { ConsoleStep } from '../../../shared/console-steps'
 
 /** `usage` is false when the member or the organization creator turned analytics off. */
 type ConsolePreference = AnalyticsPreference & {
   usage: boolean
+  usageRevision?: string | null
   recordingEnabled: boolean
   reportsEnabled: boolean
   signupEnabled?: boolean
@@ -37,9 +39,42 @@ type Choice = {
   save: (setting: AnalyticsSetting, enabled: boolean) => void
   refresh: () => void
 }
+export const ConsoleStepContext = createContext<ReturnType<typeof useConsoleAnalytics> | undefined>(undefined)
 const Preferences = createContext<Choice | null>(null)
 // Usage analytics is on by default, so every view counts while usage holds.
 const usageFromStart = new Date(0).toISOString()
+
+/** Opaque revision for the active member and organization. Null marks an explicit denial. */
+export function useConsoleUsageRevision() {
+  return useContext(ConsoleStepContext)?.revision
+}
+
+/** Keep this callback with the initiating operation. Old grants cannot submit late results. */
+export function useConsoleStep() {
+  const analytics = useContext(ConsoleStepContext)
+  return analytics?.revision ? analytics.recordStep : undefined
+}
+
+/** Pass null when hidden. Re-rendering the same visible state is not another exposure. */
+export function useConsoleExposure(
+  step: Extract<ConsoleStep, { action: `${string}_viewed` }> | null,
+  key: string = step?.action ?? '',
+  defer = false,
+) {
+  const record = useConsoleStep()
+  const last = useRef<string | null>(null)
+  const expose = useCallback(() => {
+    if (!step || !record) last.current = null
+    else if (last.current !== key) {
+      record(step)
+      last.current = key
+    }
+  }, [step, key, record])
+  useEffect(() => {
+    if (!defer) expose()
+  }, [defer, expose])
+  return expose
+}
 
 export function ProductAnalyticsProvider({ children }: { children: ReactNode }) {
   const { user, isAuthenticated } = useAuth()
@@ -94,7 +129,17 @@ function AccountPreference({
   // Only the API knows the creator's choice, so usage always follows its latest answer.
   const usage = query.isError ? false : query.data?.usage
   const usageFrom = usage === undefined ? undefined : usage ? usageFromStart : null
-  useConsoleAnalytics(organizationId, posthogEnabled ? usageFrom : null)
+  // A cached response can enable regular pageviews. A checkout return must wait for
+  // a fresh, scoped decision and must never reuse the pageview epoch as its revision.
+  const revision =
+    !posthogEnabled || query.isError
+      ? null
+      : !query.isFetchedAfterMount
+        ? undefined
+        : usage === true
+          ? (query.data?.usageRevision ?? null)
+          : null
+  const tracker = useConsoleAnalytics(organizationId, posthogEnabled ? usageFrom : null, { revision })
   // Only fresh organization decisions can authorize replay, error reports or signup attribution.
   const ready = posthogEnabled && usage === true && query.isFetchedAfterMount
   const reports = ready && query.data?.reportsEnabled === true
@@ -130,6 +175,7 @@ function AccountPreference({
         return {
           ...decision,
           usage: decision.allowed !== false && cached.usage,
+          usageRevision: decision.allowed === false ? null : cached.usageRevision,
           recordingEnabled: false,
           reportsEnabled: false,
           signupEnabled: undefined,
@@ -157,7 +203,7 @@ function AccountPreference({
         refresh: () => void query.refetch(),
       }}
     >
-      {children}
+      <ConsoleStepContext.Provider value={tracker}>{children}</ConsoleStepContext.Provider>
     </Preferences.Provider>
   )
 }
