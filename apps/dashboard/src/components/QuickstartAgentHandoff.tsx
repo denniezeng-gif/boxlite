@@ -10,7 +10,8 @@ import { QuickstartCopyButton } from '@/components/QuickstartCopyButton'
 import { useApi } from '@/hooks/useApi'
 import { useSelectedOrganization } from '@/hooks/useSelectedOrganization'
 import { createApiKeyWithFallbackName } from '@/lib/quickstart-api-key'
-import { copyToClipboard } from '@/lib/copy-text'
+import { useQuickstartAnalytics, type InputKind } from './useQuickstartAnalytics'
+import { writeClipboard } from '@/lib/copy-text'
 import {
   HANDOFF_LIFETIME_MS,
   handoffIdentity,
@@ -98,6 +99,8 @@ function QuickstartAgentHandoffContent({
     useSelectedOrganization()
   const userId = useAuth().user?.profile.sub
   const orgId = selectedOrganization?.id
+  const analytics = useQuickstartAnalytics()
+  const inputKind = useRef<InputKind>('unknown')
   const draft = usePromptDraft(orgId, userId, composeRequest)
   const { text: request, setText: setRequest } = draft
   const submission = useRef<{ text: string; id: string } | null>(null)
@@ -339,6 +342,7 @@ Verify that the credentials are valid and authorized for this task before execut
 
   const prepare = async () => {
     if (!handoff || !request.trim()) return
+    const finish = analytics.prepare(inputKind.current)
     setCopying(true)
     setCopied(null)
     try {
@@ -346,8 +350,10 @@ Verify that the credentials are valid and authorized for this task before execut
       if (!submission.current || submission.current.text !== request)
         submission.current = { text: request, id: crypto.randomUUID() }
       await api.preparePromptHandoff(orgId!, request, submission.current.id)
+      finish?.('success')
       setPreparedRequest(request)
     } catch {
+      finish?.('failed')
       setCopied('failed')
     } finally {
       setCopying(false)
@@ -362,9 +368,11 @@ Verify that the credentials are valid and authorized for this task before execut
     try {
       // Invoke the clipboard during this click; network preparation was completed
       // by the previous gesture, so Safari/Firefox retain user activation.
-      const success = await copyToClipboard(buildPrompt(handoff.keyValue))
+      const finish = composeRequest ? analytics.copy('prompt') : undefined
+      const result = await writeClipboard(buildPrompt(handoff.keyValue))
+      finish?.(result)
       if (composeRequest && copiedSubmission.current !== receipt) return
-      if (!success) {
+      if (result !== 'success') {
         setCopied('failed')
         return
       }
@@ -431,6 +439,7 @@ Verify that the credentials are valid and authorized for this task before execut
             value={request}
             onChange={(event) => {
               copiedSubmission.current = null
+              inputKind.current = 'custom'
               setRequest(event.target.value)
               setCopiedRequest(null)
               setPreparedRequest(null)
@@ -465,9 +474,7 @@ Verify that the credentials are valid and authorized for this task before execut
             <button
               type="button"
               disabled={!handoff || !draft.ready || !request.trim() || copying}
-              data-console-action={
-                preparedRequest === request ? 'quickstart_prompt_copied' : 'quickstart_prompt_prepared'
-              }
+              data-console-explicit
               onClick={() => void (preparedRequest === request ? copy() : prepare())}
               className="rounded-none bg-foreground px-5 py-2.5 text-body font-medium text-background transition-opacity hover:opacity-85 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-35"
             >
@@ -495,6 +502,7 @@ Verify that the credentials are valid and authorized for this task before execut
               type="button"
               onClick={() => {
                 copiedSubmission.current = null
+                inputKind.current = 'preset'
                 setRequest(value)
                 setCopiedRequest(null)
                 setPreparedRequest(null)

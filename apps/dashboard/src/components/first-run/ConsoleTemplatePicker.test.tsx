@@ -10,12 +10,24 @@ const state = vi.hoisted(() => ({
   post: vi.fn(),
   navigate: vi.fn(),
   isError: false,
+  readError: false,
+  busy: false,
   canCreate: true,
   memberLoaded: true,
   reload: vi.fn(),
 }))
 vi.mock('@/hooks/mutations/useCreateBoxMutation', () => ({
-  useCreateBoxMutation: () => ({ mutateAsync: state.create, reset: vi.fn(), isPending: false, isError: state.isError }),
+  useCreateBoxMutation: () => ({
+    mutateAsync: async ({ onAccepted, ...params }) => {
+      const box = await state.create(params)
+      onAccepted?.()
+      if (state.readError) throw new Error('Box unavailable')
+      return box
+    },
+    reset: vi.fn(),
+    isPending: state.busy,
+    isError: state.isError,
+  }),
 }))
 vi.mock('@/hooks/useApi', () => ({ useApi: () => ({ axiosInstance: { post: state.post } }) }))
 vi.mock('@/hooks/useConfig', () => ({ useConfig: () => ({}) }))
@@ -34,6 +46,8 @@ beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   vi.clearAllMocks()
   state.post.mockResolvedValue({})
+  state.busy = false
+  state.readError = false
   state.isError = false
   state.canCreate = true
   state.memberLoaded = true
@@ -85,7 +99,7 @@ it('creates the chosen public image with its startup settings and navigates to t
     }),
   )
   expect(state.navigate).toHaveBeenCalledWith(expect.stringContaining('box-1'))
-  expect(state.post.mock.calls.slice(1)).toEqual([
+  expect(state.post.mock.calls.slice(1, 3)).toEqual([
     [
       '/analytics/organizations/org-1/console-events',
       expect.objectContaining({
@@ -101,6 +115,15 @@ it('creates the chosen public image with its startup settings and navigates to t
       expect.any(Object),
     ],
   ])
+  expect(state.post.mock.calls.slice(3).map(([, body]) => body)).toEqual([
+    expect.objectContaining({
+      action: 'quickstart_create_result',
+      template: 'node',
+      result: 'accepted',
+      attempt_id: state.post.mock.calls[2][1].attempt_id,
+    }),
+  ])
+  expect(JSON.stringify(state.post.mock.calls)).not.toContain('my-node')
 })
 it('filters templates, shows empty searches, and blocks invalid names', async () => {
   await mount()
@@ -124,15 +147,18 @@ it('keeps the selection and exposes errors when creation fails', async () => {
 })
 it('creates browser templates without asking the user for a token', async () => {
   state.create.mockResolvedValue({ id: 'browser-1' })
-  await mount('/?template=browserless')
+  await mount('/dashboard/quickstart?template=browserless')
   await click('Create Box')
+  expect(state.post.mock.calls.at(-1)?.[1]).toMatchObject({ template: 'browserless', result: 'accepted' })
   expect(state.create).toHaveBeenCalledWith(expect.objectContaining({ envVars: { TOKEN: expect.any(String) } }))
 })
 
 it('initializes pgvector with a generated PostgreSQL password', async () => {
   state.create.mockResolvedValue({ id: 'db-1' })
-  await mount('/?template=pgvector')
+  await mount('/dashboard/quickstart?template=pgvector')
   await click('Create Box')
+  expect(state.post.mock.calls.at(-1)?.[1]).toMatchObject({ template: 'pgvector', result: 'accepted' })
+  expect(JSON.stringify(state.post.mock.calls)).not.toContain(state.create.mock.calls[0][0].envVars.POSTGRES_PASSWORD)
   expect(state.create).toHaveBeenCalledWith(
     expect.objectContaining({ envVars: { POSTGRES_PASSWORD: expect.stringMatching(/.{16,}/) } }),
   )
@@ -140,7 +166,7 @@ it('initializes pgvector with a generated PostgreSQL password', async () => {
 
 it('retires Coder Universal from selection and search and falls back to Python for old links', async () => {
   state.create.mockResolvedValue({ id: 'python-1' })
-  await mount('/?template=coder')
+  await mount('/dashboard/quickstart?template=coder')
   expect(host.querySelector('[aria-label="Select Coder Universal"]')).toBeNull()
   expect(host.querySelector('[aria-label="Select Python"]')?.getAttribute('aria-pressed')).toBe('true')
   await click('Create Box')
@@ -157,6 +183,7 @@ it('blocks console creation without Box write permission', async () => {
   expect(host.textContent).toContain('You need Box write permission to create a Box.')
   await click('Create Box')
   expect(state.create).not.toHaveBeenCalled()
+  expect(state.post.mock.calls.filter(([, body]) => body.event === 'console_onboarding_step')).toEqual([])
 })
 
 it('offers a page reload when membership is unavailable without claiming denial', async () => {
@@ -173,7 +200,7 @@ it('offers a page reload when membership is unavailable without claiming denial'
 it('preserves the console template and name across permission recovery', async () => {
   state.canCreate = false
   state.memberLoaded = false
-  await mount('/?from=images')
+  await mount('/dashboard/quickstart?from=images')
   await click('Select Node.js')
   await input('Box name', 'my-node')
   await click('Reload page')
@@ -189,7 +216,51 @@ it('preserves the console template and name across permission recovery', async (
   expect(host.querySelector<HTMLInputElement>('[aria-label="Box name"]')?.value).toBe('my-node')
 })
 it.each(['', 'invalid name'])('keeps invalid restored name %j blocked', async (name) => {
-  await mount('/?boxName=' + encodeURIComponent(name))
+  await mount('/dashboard/quickstart?boxName=' + encodeURIComponent(name))
   expect(host.querySelector<HTMLInputElement>('[aria-label="Box name"]')?.value).toBe(name)
   expect(Array.from(host.querySelectorAll('button')).find((e) => e.textContent === 'Create Box')!.disabled).toBe(true)
+})
+
+it('pairs failed and retried creates separately using the default template', async () => {
+  state.create.mockRejectedValueOnce(new Error('sensitive error')).mockResolvedValueOnce({ id: 'box-2' })
+  await mount()
+  await click('Create Box')
+  await click('Create Box')
+  const steps = state.post.mock.calls.map(([, body]) => body).filter((body) => body.event === 'console_onboarding_step')
+  expect(steps.map((s) => [s.action, s.template, s.result])).toEqual([
+    ['quickstart_template_create_click', 'python', undefined],
+    ['quickstart_create_result', 'python', 'failed'],
+    ['quickstart_template_create_click', 'python', undefined],
+    ['quickstart_create_result', 'python', 'accepted'],
+  ])
+  expect(steps[1].error_stage).toBe('create')
+  expect(steps[0].attempt_id).not.toBe(steps[2].attempt_id)
+  expect(steps.map((s) => s.attempt_id)).toEqual([
+    steps[0].attempt_id,
+    steps[0].attempt_id,
+    steps[2].attempt_id,
+    steps[2].attempt_id,
+  ])
+  expect(JSON.stringify(steps)).not.toContain('sensitive error')
+})
+
+it('keeps an accepted creation when the follow-up read fails', async () => {
+  state.create.mockResolvedValue({ id: 'box-1' })
+  state.readError = true
+  await mount()
+  await click('Create Box')
+  expect(state.navigate).not.toHaveBeenCalled()
+  expect(
+    state.post.mock.calls
+      .filter(([, body]) => body.action === 'quickstart_create_result')
+      .map(([, body]) => body.result),
+  ).toEqual(['accepted'])
+})
+
+it('locks template choices while creation is pending', async () => {
+  state.busy = true
+  await mount()
+  await click('Select Node.js')
+  expect(host.querySelector('[aria-label="Select Python"]')?.getAttribute('aria-pressed')).toBe('true')
+  expect(state.post.mock.calls.filter(([, body]) => body.event === 'console_onboarding_step')).toEqual([])
 })

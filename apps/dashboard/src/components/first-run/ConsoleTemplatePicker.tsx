@@ -2,6 +2,7 @@
 
 import { TabIcon, type TabIconName } from '@/components/ui/TabIcon'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useQuickstartAnalytics } from '../useQuickstartAnalytics'
 import { useState } from 'react'
 import { useSelectedOrganization } from '@/hooks/useSelectedOrganization'
 import { OrganizationRolePermissionsEnum } from '@boxlite-ai/api-client'
@@ -29,6 +30,7 @@ const CATEGORY_ICONS: Record<(typeof TEMPLATE_CATEGORIES)[number], TabIconName> 
 export function ConsoleTemplatePicker() {
   const { authenticatedUserHasPermission, authenticatedUserOrganizationMember } = useSelectedOrganization()
   const canCreate = authenticatedUserHasPermission(OrganizationRolePermissionsEnum.WRITE_BOXES)
+  const analytics = useQuickstartAnalytics()
   const [params] = useSearchParams()
   const [selection, setSelection] = useState<string | null>(
     () => boxTemplateFor(params.get('template') ?? '')?.id ?? null,
@@ -59,8 +61,13 @@ export function ConsoleTemplatePicker() {
   }
   const deploy = async () => {
     if (!canCreate) return
+    let finish = analytics.create(activeId)
     try {
       const box = await createBox.mutateAsync({
+        onAccepted: () => {
+          finish?.('accepted')
+          finish = undefined
+        },
         name,
         image,
         network: { mode: 'enabled' },
@@ -70,7 +77,7 @@ export function ConsoleTemplatePicker() {
       })
       navigate(generatePath(RoutePath.BOX_DETAILS, { boxId: getBoxRouteId(box) }))
     } catch {
-      /* Keep the selection available for retry. */
+      finish?.('failed')
     }
   }
   return (
@@ -121,10 +128,10 @@ export function ConsoleTemplatePicker() {
                 type="button"
                 aria-label={`Select ${item.name}`}
                 aria-pressed={activeId === item.id}
-                data-console-action="quickstart_template_selected"
-                data-console-selection={item.id}
+                data-console-explicit
                 disabled={busy}
                 onClick={() => {
+                  analytics.templateSelected(item.id)
                   setSelection(item.id)
                   setName(`${item.id}-box`)
                   createBox.reset()
@@ -192,7 +199,7 @@ export function ConsoleTemplatePicker() {
             variant="primary"
             className="w-full justify-center py-2.5"
             disabled={!canCreate || busy || !validTemplateImage(image) || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(name)}
-            data-console-action="quickstart_template_create_click"
+            data-console-explicit
             data-replay-label="Create Box"
             onClick={() => void deploy()}
           >

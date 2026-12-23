@@ -95,6 +95,27 @@ validation, revision conflicts, and retention.
 Regenerate both cloud API clients whenever the onboarding DTOs or controller change,
 using the repository's pinned OpenAPI generator.
 
+### Quickstart analytics
+
+Filter `console_onboarding_step` by `tracking_version=2` and `surface=quickstart`.
+Use `quickstart_mode_viewed` for the first visible panel and each visible transition.
+A Console link reports `deep_link`. Selecting a method again records a click with
+`previous_mode` and `selection` and leaves the exposure count unchanged.
+A hidden tab, a covered panel or a panel below the viewport waits until visible.
+
+Pair each enabled operation with its result by `attempt_id`. Each manual retry starts a new pair.
+Scope changes can leave an unmatched click. Count a failure only from an explicit result.
+
+| Intent | Outcome | Interpretation |
+| --- | --- | --- |
+| `quickstart_code_copied`, `quickstart_prompt_copied` | `quickstart_copy_result` | The browser accepted, denied or failed the clipboard write. A later receipt retry is independent. |
+| `quickstart_prompt_prepared` | `quickstart_prepare_result` | Draft flush and handoff preparation finished. A restored draft has unknown origin until edited or replaced by a preset. |
+| `quickstart_template_create_click` | `quickstart_create_result` | The request was accepted or failed. Include Python even when the user leaves the default selected. |
+
+A returned Box ID, including a recoverable startup timeout, counts as accepted even if the later detail read fails.
+Use server records for first Box creation. Copying an example or key provides no evidence of local execution.
+Analytics receives only allowlisted metadata. Clipboard text, prompt contents, credentials, Box names and raw errors stay out of these events.
+
 ## SDK Quickstart previews
 
 The SDK/CLI path continues from running a command to serving a small HTTP page

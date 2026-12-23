@@ -92,7 +92,7 @@ describe('useCreateBoxMutation startup timeout recovery', () => {
     vi.restoreAllMocks()
   })
 
-  async function submit() {
+  async function submit(onAccepted?: () => void) {
     function Probe() {
       mutation = useCreateBoxMutation()
       return null
@@ -106,7 +106,7 @@ describe('useCreateBoxMutation startup timeout recovery', () => {
     )
     let created
     await act(async () => {
-      created = await mutation.mutateAsync({ image: 'docker.io/unclecode/crawl4ai:latest' })
+      created = await mutation.mutateAsync({ onAccepted, image: 'docker.io/unclecode/crawl4ai:latest' })
     })
     return created
   }
@@ -134,13 +134,27 @@ describe('useCreateBoxMutation startup timeout recovery', () => {
     postStatus = 201
     postBody = { box_id: 'box-1', status: 'running' }
     box.state = 'started'
-    await expect(submit()).resolves.toEqual(box)
+    const accepted = vi.fn(() => requests.map((r) => r.method))
+    await expect(submit(accepted)).resolves.toEqual(box)
+    expect(accepted).toHaveReturnedWith(['POST'])
     expect(requests.map(({ method }) => method)).toEqual(['POST', 'GET'])
   })
 
-  it.each([undefined, '', 123, { id: 'box-1' }])('does not recover a 408 without a valid Box ID: %p', async (boxId) => {
+  const invalidIds = [undefined, '', '   ', 123, { id: 'box-1' }]
+  it.each(invalidIds)('does not report acceptance for a 201 without a valid Box ID: %p', async (boxId) => {
+    postStatus = 201
+    postBody = { box_id: boxId }
+    const accepted = vi.fn()
+    await expect(submit(accepted)).rejects.toThrow('Missing Box ID')
+    expect(accepted).not.toHaveBeenCalled()
+    expect(requests.map(({ method }) => method)).toEqual(['POST'])
+  })
+
+  it.each(invalidIds)('does not recover a 408 without a valid Box ID: %p', async (boxId) => {
     postBody = { message: 'Timed out waiting for box box-1 to reach started', boxId }
-    await expect(submit()).rejects.toMatchObject({ statusCode: 408 })
+    const accepted = vi.fn()
+    await expect(submit(accepted)).rejects.toMatchObject({ statusCode: 408 })
+    expect(accepted).not.toHaveBeenCalled()
     expect(requests.map(({ method }) => method)).toEqual(['POST'])
   })
 
@@ -152,7 +166,9 @@ describe('useCreateBoxMutation startup timeout recovery', () => {
 
   it('exposes a failed follow-up read without repeating creation', async () => {
     getStatus = 404
-    await expect(submit()).rejects.toThrow('Box unavailable')
+    const accepted = vi.fn()
+    await expect(submit(accepted)).rejects.toThrow('Box unavailable')
+    expect(accepted).toHaveBeenCalledTimes(1)
     expect(requests.map(({ method }) => method)).toEqual(['POST', 'GET'])
     expect(client.getQueryState(getBoxesQueryKey('org-1'))?.isInvalidated).toBe(false)
   })

@@ -14,17 +14,22 @@ import { getBoxesQueryKey } from '../useBoxes'
 
 export type { CreateBoxParams }
 
+function hasBoxId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
 export const useCreateBoxMutation = () => {
   const api = useApi()
   const { selectedOrganization } = useSelectedOrganization()
   const queryClient = useQueryClient()
 
-  return useMutation<Box, unknown, CreateBoxParams>({
-    mutationFn: async (params) => {
+  return useMutation<Box, unknown, CreateBoxParams & { onAccepted?: () => void }>({
+    mutationFn: async ({ onAccepted, ...params }) => {
       if (!selectedOrganization?.id) throw new Error('Missing organization')
       let boxId: string
       try {
-        boxId = (await createBoxViaBoxApi(api, selectedOrganization.id, params)).box_id
+        boxId = (await createBoxViaBoxApi(api, selectedOrganization.id, params))?.box_id
+        if (!hasBoxId(boxId)) throw new Error('Missing Box ID')
       } catch (error) {
         // The server may finish waiting before a cold image finishes pulling.
         // Only its explicit identity proves a box exists; never repeat POST.
@@ -34,9 +39,11 @@ export const useCreateBoxMutation = () => {
           throw error
         }
         const pendingBoxId = error instanceof BoxliteError ? error.boxId : error.response?.data?.boxId
-        if (typeof pendingBoxId !== 'string' || pendingBoxId.length === 0) throw error
+        if (!hasBoxId(pendingBoxId)) throw error
         boxId = pendingBoxId
       }
+      // A later read can fail independently of the accepted POST, including recovered 408s.
+      onAccepted?.()
       // The Box API response is dialect-shaped (box_id/status); re-read through
       // the cloud api-client so callers keep the full organization-scoped Box.
       return (await api.boxApi.getBox(boxId, selectedOrganization.id)).data

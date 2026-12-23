@@ -8,7 +8,7 @@ import { AsciiButton } from '@/components/ascii'
 import { QuickstartAgentHandoff } from '@/components/QuickstartAgentHandoff'
 import { QuickstartRecipeHeader, type QuickstartPreview } from '@/components/first-run/QuickstartRecipeHeader'
 import { CODING_AGENT_MARKS } from '@/assets/AgentLogos'
-import { recordConsoleTabSelection } from '@/hooks/useConsoleAnalytics'
+import { useQuickstartAnalytics } from './useQuickstartAnalytics'
 import { QuickstartCopyButton } from '@/components/QuickstartCopyButton'
 import {
   Dialog,
@@ -24,7 +24,7 @@ import { QuickstartInterfaceIcon } from '@/components/first-run/QuickstartInterf
 import { useApi } from '@/hooks/useApi'
 import { useConfig } from '@/hooks/useConfig'
 import { getRestApiUrl } from '@/lib/environment'
-import { copyToClipboard } from '@/lib/copy-text'
+import { writeClipboard } from '@/lib/copy-text'
 import { useSelectedOrganization } from '@/hooks/useSelectedOrganization'
 import { handleApiError } from '@/lib/error-handling'
 import { createApiKeyWithFallbackName, DEFAULT_QUICKSTART_API_KEY_NAME } from '@/lib/quickstart-api-key'
@@ -444,7 +444,7 @@ function InlineCodeSteps({
               </span>
               <QuickstartCopyButton
                 quiet
-                consoleAction="quickstart_code_copied"
+                explicitAnalytics
                 copied={copiedTarget === part.id}
                 onClick={() => void onCopy(part.code, part.id)}
               />
@@ -471,6 +471,7 @@ function OnboardingGuideContent({
   preview,
   inline = false,
 }: OnboardingGuideDialogProps) {
+  const analytics = useQuickstartAnalytics()
   const { apiKeyApi } = useApi()
   const config = useConfig()
   const restApiUrl = getRestApiUrl(config.apiUrl, undefined, config.oidc.issuer)
@@ -571,7 +572,11 @@ function OnboardingGuideContent({
   }
 
   const copyText = async (value: string, target: CopyTarget) => {
-    if (!(await copyToClipboard(value))) return
+    const kind = target === 'api-key' ? 'key' : target === 'install' ? 'install' : 'code'
+    const finish = inline ? analytics.copy(kind, language) : undefined
+    const result = await writeClipboard(value)
+    finish?.(result)
+    if (result !== 'success') return
     setCopiedTarget(target)
     setTimeout(() => setCopiedTarget(null), 1400)
   }
@@ -600,7 +605,7 @@ function OnboardingGuideContent({
                 <code className="quickstart-code min-w-0 flex-1 break-all">{createdKey.value}</code>
                 <QuickstartCopyButton
                   quiet
-                  consoleAction="quickstart_code_copied"
+                  explicitAnalytics
                   copied={copiedTarget === 'api-key'}
                   onClick={() => void copyText(createdKey.value ?? '', 'api-key')}
                 />
@@ -635,7 +640,7 @@ function OnboardingGuideContent({
               value={language}
               onValueChange={(id) => {
                 setLanguage(id)
-                recordConsoleTabSelection('quickstart_sdk_tab_selected', id)
+                analytics.tab(id)
               }}
               className="min-w-0 gap-0"
             >
@@ -670,7 +675,7 @@ function OnboardingGuideContent({
                     <span className="font-sans text-meta tracking-normal text-muted-foreground">Local terminal</span>
                     <QuickstartCopyButton
                       quiet
-                      consoleAction="quickstart_code_copied"
+                      explicitAnalytics
                       copied={copiedTarget === 'install'}
                       onClick={() => void copyText(activeExample.install, 'install')}
                     />
@@ -701,7 +706,7 @@ function OnboardingGuideContent({
             </pre>
             <QuickstartCopyButton
               quiet
-              consoleAction="quickstart_code_copied"
+              explicitAnalytics
               label="Copy full example"
               copied={copiedTarget === 'code'}
               onClick={() =>

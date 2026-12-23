@@ -25,7 +25,9 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/contexts/ThemeContext', () => ({ useTheme: () => ({ resolvedTheme: 'dark' }) }))
-vi.mock('@/lib/copy-text', () => ({ copyToClipboard: mocks.copy }))
+vi.mock('@/lib/copy-text', () => ({
+  writeClipboard: async (text: string) => ((await mocks.copy(text)) ? 'success' : 'failed'),
+}))
 
 vi.mock('@/hooks/useApi', () => ({
   useApi: () => ({
@@ -139,7 +141,7 @@ describe('OnboardingGuideDialog tabs', () => {
       .closest('section')!
     await click([...installSection.querySelectorAll('button')].find((item) => item.textContent === 'Copy'))
     expect(mocks.copy).toHaveBeenCalledWith('pip install --upgrade boxlite')
-    expect(mocks.post).toHaveBeenLastCalledWith(
+    expect(mocks.post).toHaveBeenCalledWith(
       '/analytics/organizations/org-1/console-events',
       expect.objectContaining({ event: 'console_onboarding_step', action: 'quickstart_code_copied' }),
       expect.any(Object),
@@ -221,7 +223,7 @@ describe('OnboardingGuideDialog tabs', () => {
     )
     expect(copyButton).toBeDefined()
     await click(copyButton)
-    expect(mocks.post.mock.calls.slice(-2)).toEqual([
+    expect(mocks.post.mock.calls.filter(([, body]) => body.action?.startsWith('quickstart_prompt_'))).toEqual([
       [
         analyticsPath,
         expect.objectContaining({ event: 'console_onboarding_step', action: 'quickstart_prompt_prepared' }),
